@@ -37,6 +37,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [needsLogin, setNeedsLogin] = React.useState(false)
   const [loading, setLoading] = React.useState(true)
   const signingOut = React.useRef(false)
+  /** Quem já está logado neste aparelho (para distinguir um login novo de um aviso repetido). */
+  const currentUserId = React.useRef<string | null>(null)
 
   const loadProfile = React.useCallback(async (current: Session) => {
     const applySavedProfile = () => {
@@ -78,6 +80,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       })
       setMode(next)
       if (next === 'sessao' && data.session) {
+        currentUserId.current = data.session.user.id
         setSession(data.session)
         await loadProfile(data.session)
       } else if (next === 'offline') {
@@ -90,6 +93,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
     const { data: listener } = supabase.auth.onAuthStateChange((event, newSession) => {
       if (event === 'SIGNED_OUT') {
+        currentUserId.current = null
         setSession(null)
         setMode('deslogado')
         if (signingOut.current) {
@@ -108,8 +112,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setMode('sessao')
       setNeedsLogin(false)
       markServerContact()
+      // O supabase-js manda SIGNED_IN de novo toda vez que a aba volta a ficar visível. Se é a mesma
+      // pessoa, só atualiza o perfil em silêncio: antes isso mostrava "Carregando...", desmontava a
+      // tela e perdia o que estava aberto (formulário de reserva pela metade, ficha do quarto).
+      const isNewLogin = currentUserId.current !== newSession.user.id
+      currentUserId.current = newSession.user.id
       // Não chamar o Supabase dentro deste callback (recomendação do supabase-js); por isso o setTimeout.
-      if (event === 'TOKEN_REFRESHED') {
+      if (!isNewLogin) {
         setTimeout(() => void loadProfile(newSession), 0)
       } else {
         setLoading(true)
@@ -136,6 +145,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
     await wipeLocalDataSafely()
     clearIdentity()
+    currentUserId.current = null
     setSession(null)
     setProfile(null)
     setMode('deslogado')
