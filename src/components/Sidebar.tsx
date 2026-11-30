@@ -94,10 +94,10 @@ function NavItemLink({ item, onNavigate }: { item: NavItem; onNavigate: () => vo
       onClick={onNavigate}
       className={({ isActive }: { isActive: boolean }) =>
         cn(
-          'group relative flex items-center gap-3 rounded-lg px-3 py-2 text-[14px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-mint',
+          'group relative flex items-center gap-3 rounded-md px-3 py-2 text-[14px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-mint',
           isActive
-            ? 'bg-white/[0.09] font-medium text-white before:absolute before:inset-y-2 before:left-0 before:w-[3px] before:rounded-full before:bg-mint'
-            : 'text-sidebar-foreground/70 hover:bg-white/[0.05] hover:text-white'
+            ? 'bg-background font-semibold text-pine'
+            : 'text-sidebar-foreground/85 hover:bg-white/[0.07] hover:text-white'
         )
       }
     >
@@ -106,12 +106,12 @@ function NavItemLink({ item, onNavigate }: { item: NavItem; onNavigate: () => vo
           <item.icon
             className={cn(
               'h-[18px] w-[18px] shrink-0 transition-colors',
-              isActive ? 'text-mint' : 'text-sidebar-foreground/50 group-hover:text-sidebar-foreground/80'
+              isActive ? 'text-pine' : 'text-sidebar-foreground/60 group-hover:text-sidebar-foreground/85'
             )}
           />
           {item.label}
           {!!item.badge && (
-            <span className="ml-auto rounded-full bg-mint px-1.5 text-[11px] font-semibold text-pine">{item.badge}</span>
+            <span className="ml-auto rounded-[3px] bg-oxide px-1.5 text-[11px] font-bold text-white">{item.badge}</span>
           )}
         </>
       )}
@@ -145,7 +145,8 @@ function SidebarContent({
 
   return (
     <div className="flex h-full w-[260px] flex-col bg-sidebar text-sidebar-foreground">
-      <div className="flex items-center justify-between gap-2 px-5 pb-5 pt-6">
+      <div className="barra-ladrilho h-[22px] shrink-0 border-b-[3px] border-mint" aria-hidden="true" />
+      <div className="flex items-center justify-between gap-2 px-5 pb-5 pt-5">
         <div className="flex min-w-0 items-center gap-3">
           <img src={simboloUrl} alt="" className="h-10 w-10 shrink-0" />
           <img src={wordmarkUrl} alt={hotel?.name ?? 'Millenium Hotel'} className="h-[26px] w-auto" />
@@ -165,7 +166,7 @@ function SidebarContent({
       <nav className="flex-1 space-y-6 overflow-y-auto px-3 py-2" aria-label="Menu principal">
         {groups.map((group) => (
           <div key={group.label} className="space-y-0.5">
-            <p className="px-3 pb-1.5 text-xs font-medium text-sidebar-foreground/40">{group.label}</p>
+            <p className="px-3 pb-1.5 text-xs font-semibold text-sidebar-foreground/70">{group.label}</p>
             {group.items.map((item) => (
               <NavItemLink key={item.to} item={item} onNavigate={onNavigate} />
             ))}
@@ -176,7 +177,7 @@ function SidebarContent({
       <div className="space-y-3 border-t border-white/[0.08] px-3 py-4">
         <InstallAppButton />
         <NavItemLink item={ACCOUNT_ITEM} onNavigate={onNavigate} />
-        <p className="px-3 text-[11px] text-sidebar-foreground/35">HotelFlow, gestão hoteleira</p>
+        <p className="px-3 text-[11px] text-sidebar-foreground/65">HotelFlow, gestão hoteleira</p>
       </div>
     </div>
   )
@@ -200,7 +201,7 @@ export function Sidebar({ role, hotel, pendingCount, mobileOpen, onClose }: Side
 
       {mobileOpen && (
         <div className="fixed inset-0 z-50 md:hidden" role="dialog" aria-modal="true" aria-label="Menu">
-          <div className="absolute inset-0 bg-pine/60 backdrop-blur-[2px] animate-in fade-in-0" onClick={onClose} />
+          <div className="absolute inset-0 bg-foreground/50 animate-in fade-in-0" onClick={onClose} />
           <div className="absolute inset-y-0 left-0 shadow-2xl animate-in slide-in-from-left duration-200">
             <SidebarContent
               hotel={hotel}

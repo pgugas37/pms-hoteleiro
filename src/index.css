@@ -3,49 +3,54 @@
 @tailwind utilities;
 
 /*
- * Identidade visual (repaginação de layout): cores tiradas da logo do Millenium Hotel.
- * Pinho #002E2F (menu lateral, botões, texto forte) e Menta #33CB98 (destaques, "livre").
- * Saira (títulos, números, nº de quarto) ecoa as letras da logo; Public Sans no resto.
+ * Identidade "Ladrilho hidráulico" (repaginação de 26/11/2026, ver .impeccable/surfaces e DESIGN.md).
+ * O hotel visto como o piso da própria casa: chão de cimento fosco, casca em verde ladrilho,
+ * e o desenho de cada ladrilho diz a situação do quarto. Os nomes das variáveis (pine, mint,
+ * status-*) ficaram os mesmos de antes para não quebrar as telas; mudaram os valores.
+ * Tipo: Archivo (largo e pesado nos títulos e números, normal no texto).
  */
 @layer base {
   :root {
-    --background: 160 14% 95.5%;
-    --foreground: 182 40% 11%;
-    --card: 0 0% 100%;
-    --card-foreground: 182 40% 11%;
-    --popover: 0 0% 100%;
-    --popover-foreground: 182 40% 11%;
-    --primary: 181 100% 9%;
-    --primary-foreground: 160 30% 98%;
-    --secondary: 165 18% 92%;
-    --secondary-foreground: 181 100% 11%;
-    --muted: 165 16% 94%;
-    --muted-foreground: 182 9% 37%;
-    --accent: 160 45% 92%;
-    --accent-foreground: 181 100% 11%;
-    --destructive: 6 68% 50%;
+    --background: 80 8% 92%; /* cimento #ecedea */
+    --foreground: 150 4% 11%; /* preto de ladrilho #1b1d1c */
+    --card: 80 16% 96.5%; /* cimento claro */
+    --card-foreground: 150 4% 11%;
+    --popover: 80 16% 97.5%;
+    --popover-foreground: 150 4% 11%;
+    --primary: 170 42% 20%; /* verde ladrilho #1e4a43 */
+    --primary-foreground: 80 20% 97%;
+    --secondary: 90 9% 87%;
+    --secondary-foreground: 170 42% 16%;
+    --muted: 90 8% 88.5%;
+    --muted-foreground: 153 5% 36%;
+    --accent: 157 22% 86%;
+    --accent-foreground: 170 42% 16%;
+    --destructive: 10 56% 42%; /* óxido #a9432f */
     --destructive-foreground: 0 0% 100%;
-    --border: 168 14% 86%;
-    --input: 168 12% 80%;
-    --ring: 160 62% 40%;
-    --radius: 0.625rem;
+    --border: 90 5% 78%; /* rejunte #c5c8c2 */
+    --input: 90 5% 68%;
+    --ring: 170 45% 32%;
+    --radius: 0.25rem;
 
-    /* Marca */
-    --pine: 181 100% 9%;
-    --pine-soft: 181 60% 15%;
-    --mint: 160 60% 50%;
-    --mint-strong: 160 70% 32%;
+    /* Marca e mundo */
+    --pine: 170 42% 20%; /* verde ladrilho */
+    --pine-soft: 170 38% 27%;
+    --mint: 157 38% 59%; /* menta de cimento #6fbfa0 */
+    --mint-strong: 158 46% 29%;
+    --ochre: 40 63% 48%; /* ocre #c9952e */
+    --oxide: 10 56% 42%; /* óxido #a9432f */
+    --grout: 90 5% 78%; /* rejunte */
 
-    /* Status (quartos e reservas) */
-    --status-free: 160 60% 50%;
-    --status-occupied: 181 100% 9%;
-    --status-confirmed: 199 62% 40%;
-    --status-cleaning: 37 88% 52%;
-    --status-maintenance: 6 68% 52%;
-    --status-inactive: 180 5% 62%;
+    /* Situação de quartos e reservas */
+    --status-free: 157 38% 59%;
+    --status-occupied: 170 42% 20%;
+    --status-confirmed: 209 49% 35%; /* azul ladrilho #2e5c86 */
+    --status-cleaning: 40 63% 48%;
+    --status-maintenance: 10 56% 42%;
+    --status-inactive: 120 3% 61%;
 
-    --sidebar: 181 100% 9%;
-    --sidebar-foreground: 160 20% 92%;
+    --sidebar: 170 42% 20%;
+    --sidebar-foreground: 80 20% 92%;
   }
 }
 
@@ -55,6 +60,7 @@
   }
   html {
     -webkit-text-size-adjust: 100%;
+    scrollbar-color: hsl(var(--input)) transparent;
   }
   body {
     @apply bg-background font-sans text-foreground antialiased;
@@ -64,16 +70,85 @@
   h2,
   h3 {
     @apply font-display;
+    text-wrap: balance;
   }
   ::selection {
-    background: hsl(var(--mint) / 0.35);
+    background: hsl(var(--mint) / 0.45);
+    color: hsl(var(--foreground));
+  }
+  a {
+    text-underline-offset: 3px;
   }
 }
 
 @layer components {
   /* Contêiner padrão de todas as telas internas (alinhado à esquerda, ao lado do menu). */
   .page {
-    @apply w-full max-w-[1400px] space-y-6 px-4 py-6 md:px-8 md:py-8;
+    @apply w-full max-w-[1400px] space-y-7 px-4 py-6 md:px-8 md:py-8;
+  }
+
+  /*
+   * Os ladrilhos. Cada situação tem um desenho próprio (não só uma cor), então o quadro
+   * continua legível para quem não distingue bem as cores.
+   *   livre      = cimento com quartos de círculo menta nos cantos
+   *   ocupado    = verde em ampulheta
+   *   limpeza    = meio a meio na diagonal, ocre
+   *   manutenção = xadrez óxido
+   *   inativo    = cimento hachurado
+   */
+  .ladrilho-disponivel {
+    background:
+      radial-gradient(circle at 0 0, hsl(var(--mint)) 0 24%, transparent 24.5%),
+      radial-gradient(circle at 100% 0, hsl(var(--mint)) 0 24%, transparent 24.5%),
+      radial-gradient(circle at 0 100%, hsl(var(--mint)) 0 24%, transparent 24.5%),
+      radial-gradient(circle at 100% 100%, hsl(var(--mint)) 0 24%, transparent 24.5%),
+      hsl(var(--card));
+  }
+  .ladrilho-ocupado {
+    background: conic-gradient(
+      from 45deg,
+      hsl(170 36% 30%) 0 25%,
+      hsl(var(--pine)) 0 50%,
+      hsl(170 36% 30%) 0 75%,
+      hsl(var(--pine)) 0
+    );
+  }
+  .ladrilho-limpeza {
+    background: linear-gradient(135deg, hsl(var(--ochre)) 50%, hsl(var(--card)) 50%);
+  }
+  .ladrilho-manutencao {
+    background: repeating-conic-gradient(hsl(var(--oxide)) 0 25%, hsl(10 50% 90%) 0 50%) 0 0 / 50% 50%;
+  }
+  .ladrilho-inativo {
+    background:
+      repeating-linear-gradient(45deg, hsl(var(--grout)) 0 1.5px, transparent 1.5px 7px),
+      hsl(var(--muted));
+  }
+
+  /* Barra de ladrilho decorado: a faixa que emoldura o menu e separa os andares. */
+  .barra-ladrilho {
+    background:
+      conic-gradient(
+          from 45deg,
+          hsl(var(--mint)) 0 25%,
+          hsl(var(--pine)) 0 50%,
+          hsl(var(--mint)) 0 75%,
+          hsl(var(--pine)) 0
+        )
+        0 0 / 22px 22px;
+  }
+  .barra-ladrilho.barra-fina {
+    background-size: 11px 11px;
+  }
+}
+
+@layer utilities {
+  /* Títulos e números: o mesmo Archivo, mais largo. */
+  .font-display {
+    font-stretch: 112%;
+  }
+  .font-display-wide {
+    font-stretch: 125%;
   }
 }
 

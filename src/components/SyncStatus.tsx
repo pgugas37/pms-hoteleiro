@@ -59,7 +59,7 @@ export function SyncStatus({ compact = false }: { compact?: boolean }) {
       type="button"
       onClick={() => navigate('/pendencias')}
       className={cn(
-        'flex items-center gap-1.5 rounded-full border text-xs font-medium transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+        'flex items-center gap-1.5 rounded-[3px] border border-grout bg-card text-xs font-semibold transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
         compact ? 'max-w-[9rem] px-2.5 py-1' : 'max-w-[18rem] px-3 py-1',
         tone
       )}

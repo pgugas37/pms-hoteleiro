@@ -6,6 +6,7 @@ import { useSearchParams } from 'react-router-dom'
 import { toast } from 'sonner'
 
 import { GuestDialog } from '@/components/GuestDialog'
+import { ReservationDialog } from '@/components/ReservationDialog'
 import { useConfirm } from '@/components/ConfirmDialog'
 import { PageHeader } from '@/components/PageHeader'
 import { Badge } from '@/components/ui/badge'
@@ -32,7 +33,7 @@ import { fetchHotel } from '@/lib/hotel'
 import { generateGuestRegistrationPdf } from '@/lib/registration'
 import { reservationStatusVariant } from '@/lib/status'
 import { supabase } from '@/lib/supabase'
-import { groupReservationSchema, reservationSchema, type GroupReservationInput, type ReservationInput } from '@/lib/validations'
+import { groupReservationSchema, type GroupReservationInput } from '@/lib/validations'
 import { PendingBadge } from '@/components/PendingBadge'
 import * as actions from '@/offline/actions'
 import { emitServerChange } from '@/offline/events'
@@ -43,7 +44,6 @@ import {
   listReservationsWithRelations,
   listRoomsWithType,
   overlappingRoomIds,
-  seasonalRateFor,
   seasonalRatesForDate,
   type RoomOption,
 } from '@/offline/queries'
@@ -67,8 +67,6 @@ const ACTIVE_STATUSES: ReservationStatus[] = ['confirmada', 'em_andamento']
 const fetchReservations = listReservationsWithRelations
 const fetchGuestsForSelect = listActiveGuestsForSelect
 const fetchRoomsForSelect = listRoomsWithType
-/** Tarifa sazonal (se houver) do tipo de quarto que cobre a data informada — no máximo uma, garantido pelo banco. */
-const fetchSeasonalRate = seasonalRateFor
 /** Tarifas sazonais (se houver) de vários tipos de quarto que cobrem a data informada, uma por tipo. */
 const fetchSeasonalRatesForDate = seasonalRatesForDate
 /** IDs de quartos com alguma reserva ativa cujo período cruza com [checkIn, checkOut). */
@@ -530,264 +528,6 @@ function CancelReservationDialog({
             {isPending ? 'Cancelando...' : 'Confirmar cancelamento'}
           </Button>
         </DialogFooter>
-      </DialogContent>
-    </Dialog>
-  )
-}
-
-function ReservationDialog({
-  reservation,
-  guests,
-  rooms,
-}: {
-  reservation?: ReservationWithRelations
-  guests: Pick<Guest, 'id' | 'full_name'>[]
-  rooms: RoomOption[]
-}) {
-  const queryClient = useQueryClient()
-  const actor = useActor()
-  const [open, setOpen] = React.useState(false)
-  const isEdit = !!reservation
-
-  const {
-    register,
-    handleSubmit,
-    control,
-    reset,
-    setValue,
-    getValues,
-    formState: { errors },
-  } = useForm<ReservationInput>({
-    resolver: zodResolver(reservationSchema),
-    defaultValues: reservation
-      ? {
-          guest_id: reservation.guest_id,
-          room_id: reservation.room_id,
-          check_in: reservation.check_in,
-          check_out: reservation.check_out,
-          adults: reservation.adults,
-          children: reservation.children,
-          daily_rate: reservation.daily_rate,
-          status: reservation.status,
-          occupant_name: reservation.occupant_name ?? '',
-          notes: reservation.notes ?? '',
-        }
-      : {
-          guest_id: '',
-          room_id: '',
-          check_in: '',
-          check_out: '',
-          adults: 1,
-          children: 0,
-          daily_rate: 0,
-          status: 'confirmada',
-          occupant_name: '',
-          notes: '',
-        },
-  })
-
-  const saveReservation = useMutation({
-    mutationFn: async (values: ReservationInput) => {
-      const fields: actions.ReservationFields = {
-        guest_id: values.guest_id,
-        room_id: values.room_id,
-        check_in: values.check_in,
-        check_out: values.check_out,
-        adults: values.adults,
-        children: values.children,
-        daily_rate: values.daily_rate,
-        occupant_name: values.occupant_name || null,
-        notes: values.notes || null,
-      }
-      const who = actions.requireActor(actor)
-      if (reservation) await actions.updateReservation(who, reservation.id, fields)
-      else await actions.createReservation(who, fields)
-    },
-    onSuccess: () => {
-      toast.success(isEdit ? 'Reserva atualizada.' : 'Reserva criada.')
-      reset()
-      setOpen(false)
-    },
-    onError: (error) => toast.error(actions.actionErrorMessage(error, 'Não foi possível salvar a reserva.')),
-  })
-
-  return (
-    <Dialog open={open} onOpenChange={setOpen}>
-      <DialogTrigger asChild>
-        <Button
-          variant={isEdit ? 'outline' : 'default'}
-          size={isEdit ? 'sm' : 'default'}
-          disabled={!isEdit && (guests.length === 0 || rooms.length === 0)}
-        >
-          {isEdit ? 'Editar' : 'Nova reserva'}
-        </Button>
-      </DialogTrigger>
-      <DialogContent>
-        <DialogHeader>
-          <DialogTitle>{isEdit ? 'Editar reserva' : 'Nova reserva'}</DialogTitle>
-          <DialogDescription>Vincula um hóspede a um quarto em um período.</DialogDescription>
-        </DialogHeader>
-        <form onSubmit={handleSubmit((values) => saveReservation.mutate(values))} className="space-y-4">
-          <div className="space-y-2">
-            <div className="flex items-center justify-between">
-              <Label>Hóspede</Label>
-              <GuestDialog
-                trigger={
-                  <Button type="button" variant="link" size="sm" className="h-auto p-0 text-xs">
-                    + Novo hóspede
-                  </Button>
-                }
-                onSaved={(newGuest) => {
-                  queryClient.invalidateQueries({ queryKey: ['guests-select'] })
-                  setValue('guest_id', newGuest.id)
-                }}
-              />
-            </div>
-            <Controller
-              control={control}
-              name="guest_id"
-              render={({ field }) => (
-                <Select value={field.value} onValueChange={field.onChange}>
-                  <SelectTrigger>
-                    <SelectValue placeholder="Selecione o hóspede" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {guests.map((guest) => (
-                      <SelectItem key={guest.id} value={guest.id}>
-                        {guest.full_name}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              )}
-            />
-            {errors.guest_id && <p className="text-sm text-destructive">{errors.guest_id.message}</p>}
-          </div>
-
-          <div className="space-y-2">
-            <Label>Quarto</Label>
-            <Controller
-              control={control}
-              name="room_id"
-              render={({ field }) => (
-                <Select
-                  value={field.value}
-                  onValueChange={(value) => {
-                    field.onChange(value)
-                    const room = rooms.find((r) => r.id === value)
-                    if (room?.room_types) {
-                      setValue('daily_rate', room.room_types.base_price)
-                      const checkIn = getValues('check_in')
-                      const roomTypeId = room.room_types.id
-                      if (checkIn) {
-                        fetchSeasonalRate(roomTypeId, checkIn).then((rate) => {
-                          if (rate !== null) setValue('daily_rate', rate)
-                        })
-                      }
-                    }
-                  }}
-                >
-                  <SelectTrigger>
-                    <SelectValue placeholder="Selecione o quarto" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {rooms.map((room) => (
-                      <SelectItem key={room.id} value={room.id}>
-                        {room.number} {room.room_types?.name ? `(${room.room_types.name})` : ''}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              )}
-            />
-            {errors.room_id && <p className="text-sm text-destructive">{errors.room_id.message}</p>}
-          </div>
-
-          <div className="grid grid-cols-2 gap-4">
-            <div className="space-y-2">
-              <Label htmlFor="check_in">Check-in</Label>
-              <Input
-                id="check_in"
-                type="date"
-                {...register('check_in', {
-                  onChange: (e) => {
-                    const checkIn = e.target.value as string
-                    const room = rooms.find((r) => r.id === getValues('room_id'))
-                    if (room?.room_types && checkIn) {
-                      fetchSeasonalRate(room.room_types.id, checkIn).then((rate) => {
-                        setValue('daily_rate', rate ?? room.room_types!.base_price)
-                      })
-                    }
-                  },
-                })}
-              />
-              {errors.check_in && <p className="text-sm text-destructive">{errors.check_in.message}</p>}
-            </div>
-            <div className="space-y-2">
-              <Label htmlFor="check_out">Check-out</Label>
-              <Input id="check_out" type="date" {...register('check_out')} />
-              {errors.check_out && <p className="text-sm text-destructive">{errors.check_out.message}</p>}
-            </div>
-          </div>
-
-          <div className="grid grid-cols-3 gap-4">
-            <div className="space-y-2">
-              <Label htmlFor="adults">Adultos</Label>
-              <Input id="adults" type="number" min={1} {...register('adults')} />
-              {errors.adults && <p className="text-sm text-destructive">{errors.adults.message}</p>}
-            </div>
-            <div className="space-y-2">
-              <Label htmlFor="children">Crianças</Label>
-              <Input id="children" type="number" min={0} {...register('children')} />
-              {errors.children && <p className="text-sm text-destructive">{errors.children.message}</p>}
-            </div>
-            <div className="space-y-2">
-              <Label htmlFor="daily_rate">Diária (R$)</Label>
-              <Input id="daily_rate" type="number" step="0.01" min={0} {...register('daily_rate')} />
-              {errors.daily_rate && <p className="text-sm text-destructive">{errors.daily_rate.message}</p>}
-            </div>
-          </div>
-          <p className="text-xs text-muted-foreground">
-            A diária é preenchida com a tarifa sazonal do período, se houver uma cadastrada em Quartos, ou o preço
-            base do tipo de quarto — pode ser ajustada aqui.
-          </p>
-
-          {isEdit && (
-            <div className="space-y-2">
-              <Label>Status</Label>
-              <p className="text-sm text-muted-foreground">
-                {RESERVATION_STATUS_LABELS[reservation.status]} — use os botões "Fazer check-in", "Fazer
-                check-out", "Cancelar" ou "Excluir" na lista para mudar o status.
-              </p>
-              {reservation.status === 'cancelada' && reservation.cancellation_reason && (
-                <p className="text-sm text-muted-foreground">
-                  Motivo do cancelamento: {CANCELLATION_REASON_LABELS[reservation.cancellation_reason]}
-                  {reservation.cancellation_notes ? ` — ${reservation.cancellation_notes}` : ''}
-                </p>
-              )}
-            </div>
-          )}
-
-          <div className="space-y-2">
-            <Label htmlFor="occupant_name">Nome de quem fica no quarto (opcional)</Label>
-            <Input
-              id="occupant_name"
-              placeholder="Preencha só se for diferente do hóspede responsável"
-              {...register('occupant_name')}
-            />
-          </div>
-
-          <div className="space-y-2">
-            <Label htmlFor="notes">Observações (opcional)</Label>
-            <Input id="notes" {...register('notes')} />
-          </div>
-
-          <DialogFooter>
-            <Button type="submit" disabled={saveReservation.isPending}>
-              {saveReservation.isPending ? 'Salvando...' : 'Salvar'}
-            </Button>
-          </DialogFooter>
-        </form>
       </DialogContent>
     </Dialog>
   )

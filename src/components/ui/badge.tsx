@@ -4,20 +4,20 @@ import * as React from 'react'
 import { cn } from '@/lib/utils'
 
 const badgeVariants = cva(
-  'inline-flex items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-0.5 text-xs font-medium transition-colors focus:outline-none focus:ring-2 focus:ring-ring focus:ring-offset-2',
+  'inline-flex items-center gap-1 whitespace-nowrap rounded-[3px] border px-2 py-0.5 text-xs font-semibold transition-colors focus:outline-none focus:ring-2 focus:ring-ring focus:ring-offset-2',
   {
     variants: {
       variant: {
-        // Positivo/ativo (verde menta da marca)
-        default: 'border-transparent bg-status-free/15 text-mint-strong',
+        // Positivo/ativo (menta de cimento)
+        default: 'border-transparent bg-status-free/25 text-mint-strong',
         // Neutro
         secondary: 'border-transparent bg-secondary text-secondary-foreground',
-        destructive: 'border-transparent bg-destructive/10 text-destructive',
-        outline: 'border-border bg-transparent text-muted-foreground',
-        // Variantes de status (ver src/lib/status.ts)
-        success: 'border-transparent bg-status-free/15 text-mint-strong',
-        info: 'border-transparent bg-status-confirmed/10 text-status-confirmed',
-        warning: 'border-transparent bg-status-cleaning/15 text-[hsl(30_80%_32%)]',
+        destructive: 'border-transparent bg-oxide/12 text-oxide',
+        outline: 'border-input bg-transparent text-muted-foreground',
+        // Variantes de situação (ver src/lib/status.ts)
+        success: 'border-transparent bg-status-free/25 text-mint-strong',
+        info: 'border-transparent bg-status-confirmed/12 text-status-confirmed',
+        warning: 'border-transparent bg-ochre/20 text-[hsl(35_75%_27%)]',
         solid: 'border-transparent bg-pine text-primary-foreground',
       },
     },

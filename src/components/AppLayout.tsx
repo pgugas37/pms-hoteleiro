@@ -5,6 +5,7 @@ import { Outlet } from 'react-router-dom'
 
 import { useConfirm } from '@/components/ConfirmDialog'
 import { GlobalSearchDialog } from '@/components/GlobalSearchDialog'
+import { NewReservationButton } from '@/components/NewReservationButton'
 import { Sidebar } from '@/components/Sidebar'
 import { SyncStatus } from '@/components/SyncStatus'
 import { Button } from '@/components/ui/button'
@@ -54,7 +55,7 @@ export function AppLayout() {
       />
 
       <div className="flex min-h-screen min-w-0 flex-1 flex-col">
-        <header className="sticky top-0 z-30 flex h-16 items-center justify-between gap-3 border-b bg-background/85 px-4 backdrop-blur-md md:px-8">
+        <header className="sticky top-0 z-30 flex h-16 items-center justify-between gap-3 border-b border-grout bg-background px-4 md:px-8">
           <div className="flex min-w-0 flex-1 items-center gap-2">
             <Button
               variant="ghost"
@@ -68,18 +69,19 @@ export function AppLayout() {
             <GlobalSearchDialog />
           </div>
 
-          <div className="flex shrink-0 items-center gap-3">
+          <div className="flex shrink-0 items-center gap-2 sm:gap-3">
             <div className="hidden sm:block">
               <SyncStatus />
             </div>
             <div className="sm:hidden">
               <SyncStatus compact />
             </div>
+            <NewReservationButton />
             {profile && (
-              <div className="flex items-center gap-2.5">
+              <div className="hidden items-center gap-2.5 sm:flex">
                 <span
                   aria-hidden="true"
-                  className="flex h-9 w-9 items-center justify-center rounded-full bg-mint font-display text-sm font-semibold text-pine"
+                  className="flex h-9 w-9 items-center justify-center rounded-md bg-mint font-display text-sm font-bold text-pine"
                 >
                   {initials(profile.full_name)}
                 </span>

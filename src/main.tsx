@@ -1,11 +1,5 @@
-// Fontes dentro do app (antes vinham do Google Fonts): assim o app abre igual sem internet.
-import '@fontsource/public-sans/latin-400.css'
-import '@fontsource/public-sans/latin-500.css'
-import '@fontsource/public-sans/latin-600.css'
-import '@fontsource/public-sans/latin-700.css'
-import '@fontsource/saira/latin-500.css'
-import '@fontsource/saira/latin-600.css'
-import '@fontsource/saira/latin-700.css'
+// Fonte dentro do app (abre igual sem internet). Archivo variável: peso 100–900 e largura 62–125%.
+import '@fontsource-variable/archivo/standard.css'
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 

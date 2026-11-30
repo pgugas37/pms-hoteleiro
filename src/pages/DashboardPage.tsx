@@ -1,66 +1,74 @@
-import { useQuery } from '@tanstack/react-query'
-import { AlertTriangle, Cake, LogIn, LogOut, Sparkles, Wrench } from 'lucide-react'
+import { useMutation, useQuery } from '@tanstack/react-query'
+import { Cake, LogIn, X } from 'lucide-react'
 import * as React from 'react'
 import { Link } from 'react-router-dom'
+import { toast } from 'sonner'
 
-import { PageHeader } from '@/components/PageHeader'
+import { PendingBadge } from '@/components/PendingBadge'
+import { ReservationDialog, type ReservationDefaults } from '@/components/ReservationDialog'
+import { RoomTile } from '@/components/RoomTile'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
-import { cn } from '@/lib/utils'
 import { AUDIT_ACTION_LABELS, AUDIT_ENTITY_LABELS, fetchActorNames } from '@/lib/audit'
 import { useAuth } from '@/lib/auth-context'
 import { compareRoomNumbers, formatCurrency, toLocalIsoDate } from '@/lib/format'
-import { ROOM_STATUS_DOT, ROOM_TILE_CLASSES } from '@/lib/status'
+import { roomStatusVariant } from '@/lib/status'
 import { supabase } from '@/lib/supabase'
+import { cn } from '@/lib/utils'
+import * as actions from '@/offline/actions'
 import {
+  listActiveGuestsForSelect,
   listPaymentsWithReservation,
   listProfiles,
   listReservationsWithRelations,
   listRoomsWithType,
+  type RoomOption,
 } from '@/offline/queries'
+import { useActor } from '@/offline/use-actor'
 import { ROLES, ROLE_LABELS, type Role } from '@/types/auth'
-import { nightsBetween, type ReservationStatus } from '@/types/reservation'
+import { nightsBetween, type ReservationWithRelations } from '@/types/reservation'
 import { ROOM_STATUS_LABELS, type RoomStatus } from '@/types/room'
 
+const STAFF_ROLES: Role[] = ['admin', 'gerente', 'recepcao']
 const FINANCE_ROLES: Role[] = ['admin', 'gerente', 'financeiro']
-const TODAY_PANEL_ROLES: Role[] = ['admin', 'gerente', 'recepcao']
+const CLEANING_ROLES: Role[] = ['admin', 'gerente', 'governanca']
 const REMINDER_WINDOW_DAYS = 7
 
-/** Ordem da legenda e da barra de ocupação. */
-const ROOM_STATUS_ORDER: RoomStatus[] = ['ocupado', 'limpeza', 'manutencao', 'disponivel', 'inativo']
-
+/** Ordem da legenda do piso. */
+const ROOM_STATUS_ORDER: RoomStatus[] = ['ocupado', 'disponivel', 'limpeza', 'manutencao', 'inativo']
 const ROOM_LEGEND_LABELS: Record<RoomStatus, string> = {
-  disponivel: 'Livre',
-  ocupado: 'Ocupado',
-  limpeza: 'Limpeza',
-  manutencao: 'Manutenção',
-  inativo: 'Inativo',
+  disponivel: 'livres',
+  ocupado: 'ocupados',
+  limpeza: 'para limpar',
+  manutencao: 'em manutenção',
+  inativo: 'inativos',
 }
 
-interface TodayReservation {
-  id: string
-  guest_id: string
-  check_in: string
-  check_out: string
-  status: ReservationStatus
-  guests: { full_name: string; birth_date: string | null } | null
-  rooms: { number: string } | null
+type MovementKind = 'atrasado' | 'chegada' | 'saida'
+type MovementFilter = 'tudo' | MovementKind
+
+interface Movement {
+  kind: MovementKind
+  reservation: ReservationWithRelations
 }
 
-interface DashboardRoom {
-  id: string
-  number: string
-  floor: string | null
-  status: RoomStatus
+interface AuditEntry {
+  id: number
+  action: string
+  entity: string
+  entity_id: string | null
+  actor_id: string | null
+  created_at: string
 }
-
-const toIsoDate = toLocalIsoDate
 
 function addDaysToDate(date: Date, amount: number): Date {
   const result = new Date(date)
   result.setDate(result.getDate() + amount)
   return result
+}
+
+function shortDate(iso: string): string {
+  return new Date(`${iso}T00:00:00`).toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit' })
 }
 
 /** Quantos dias faltam pro próximo aniversário (0 = hoje), comparando só mês/dia, ignorando o ano de nascimento. */
@@ -79,58 +87,39 @@ function greeting(now: Date): string {
   return 'Boa noite'
 }
 
-function longDateLabel(now: Date): string {
-  const label = now.toLocaleDateString('pt-BR', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })
+function dayTitle(now: Date): string {
+  const label = now.toLocaleDateString('pt-BR', { weekday: 'long', day: 'numeric', month: 'long' })
   return label.charAt(0).toUpperCase() + label.slice(1)
 }
 
-interface AuditEntry {
-  id: number
-  action: string
-  entity: string
-  entity_id: string | null
-  actor_id: string | null
-  created_at: string
+function guestLabel(r: ReservationWithRelations): string {
+  return r.guests?.full_name ?? 'Hóspede'
 }
 
-async function fetchUserStats(): Promise<{ role: Role; active: boolean }[]> {
-  return (await listProfiles()).map(({ role, active }) => ({ role, active }))
+async function fetchActiveReservations(): Promise<ReservationWithRelations[]> {
+  return (await listReservationsWithRelations()).filter((r) => r.status === 'confirmada' || r.status === 'em_andamento')
 }
 
-async function fetchRoomStats(): Promise<DashboardRoom[]> {
-  return (await listRoomsWithType()).map(({ id, number, floor, status }) => ({ id, number, floor, status }))
-}
-
-async function fetchRevenueStats(): Promise<{
-  reservations: { daily_rate: number; check_in: string; check_out: string }[]
-  payments: { amount: number }[]
-}> {
+async function fetchRevenueStats(): Promise<{ faturado: number; recebido: number }> {
   const [reservations, payments] = await Promise.all([listReservationsWithRelations(), listPaymentsWithReservation()])
   return {
-    reservations: reservations
+    faturado: reservations
       .filter((r) => r.status !== 'cancelada')
-      .map(({ daily_rate, check_in, check_out }) => ({ daily_rate, check_in, check_out })),
-    payments: payments.map(({ amount }) => ({ amount })),
+      .reduce((sum, r) => sum + r.daily_rate * nightsBetween(r.check_in, r.check_out), 0),
+    recebido: payments.reduce((sum, p) => sum + Number(p.amount), 0),
   }
 }
 
-async function fetchTodayReservations(): Promise<TodayReservation[]> {
-  return (await listReservationsWithRelations())
-    .filter((r) => r.status === 'confirmada' || r.status === 'em_andamento')
-    .sort((a, b) => a.check_in.localeCompare(b.check_in))
-    .map((r) => ({
-      id: r.id,
-      guest_id: r.guest_id,
-      check_in: r.check_in,
-      check_out: r.check_out,
-      status: r.status,
-      guests: r.guests ? { full_name: r.guests.full_name, birth_date: r.guests.birth_date ?? null } : null,
-      rooms: r.rooms ? { number: r.rooms.number } : null,
-    }))
+/** Quanto já foi pago em cada reserva (para mostrar o saldo na saída). */
+async function fetchPaidByReservation(): Promise<Map<string, number>> {
+  const paid = new Map<string, number>()
+  for (const p of await listPaymentsWithReservation()) {
+    paid.set(p.reservation_id, (paid.get(p.reservation_id) ?? 0) + Number(p.amount))
+  }
+  return paid
 }
 
-/** Lê o audit_log no servidor (só admin): este card precisa de internet. */
-
+/** Lê o audit_log no servidor (só admin): este bloco precisa de internet. */
 async function fetchAuditLog(): Promise<AuditEntry[]> {
   const { data, error } = await supabase
     .from('audit_log')
@@ -141,103 +130,50 @@ async function fetchAuditLog(): Promise<AuditEntry[]> {
   return (data ?? []) as AuditEntry[]
 }
 
-/* ---------- Peças visuais ---------- */
+/* ---------- Peças ---------- */
 
-function StatCell({
-  label,
-  value,
-  detail,
-  detailTone = 'muted',
-  children,
-}: {
-  label: string
-  value: string
-  detail?: React.ReactNode
-  detailTone?: 'muted' | 'alert'
-  children?: React.ReactNode
-}) {
+function SectionTitle({ children, aside }: { children: React.ReactNode; aside?: React.ReactNode }) {
   return (
-    <div className="min-w-0 bg-card px-5 py-4 md:px-6">
-      <p className="text-sm text-muted-foreground">{label}</p>
-      <p className="mt-1 font-display text-[34px] font-semibold leading-none text-foreground">{value}</p>
-      {detail && (
-        <p
-          className={cn(
-            'mt-2 text-xs',
-            detailTone === 'alert' ? 'font-medium text-destructive' : 'text-muted-foreground'
-          )}
-        >
-          {detail}
-        </p>
-      )}
-      {children}
+    <div className="mb-3 flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
+      <h2 className="text-xl font-bold leading-tight">{children}</h2>
+      {aside}
     </div>
   )
 }
 
-function RoomChip({ number, tone = 'neutral' }: { number: string; tone?: 'neutral' | 'alert' }) {
-  return (
-    <span
-      className={cn(
-        'flex h-8 min-w-[2.5rem] shrink-0 items-center justify-center rounded-md px-1.5 font-display text-sm font-semibold',
-        tone === 'alert' ? 'bg-destructive/10 text-destructive' : 'bg-secondary text-pine'
-      )}
-    >
-      {number}
-    </span>
-  )
-}
-
-function MovementList({
-  icon: Icon,
-  title,
-  items,
-  emptyText,
+function FilterButton({
+  active,
+  count,
   tone = 'neutral',
-  meta,
+  onClick,
+  children,
 }: {
-  icon: React.ComponentType<{ className?: string }>
-  title: string
-  items: TodayReservation[]
-  emptyText?: string
+  active: boolean
+  count: number
   tone?: 'neutral' | 'alert'
-  meta?: (r: TodayReservation) => string
+  onClick: () => void
+  children: React.ReactNode
 }) {
-  if (items.length === 0 && !emptyText) return null
   return (
-    <section className="space-y-2">
-      <h3 className="flex items-center gap-2 font-sans text-sm font-semibold">
-        <Icon className={cn('h-4 w-4', tone === 'alert' ? 'text-destructive' : 'text-mint-strong')} />
-        {title}
-        <span className="ml-auto font-display text-sm text-muted-foreground">{items.length}</span>
-      </h3>
-      {items.length === 0 ? (
-        <p className="text-sm text-muted-foreground">{emptyText}</p>
-      ) : (
-        <ul className="space-y-1.5">
-          {items.map((r) => (
-            <li key={r.id} className="flex items-center gap-3">
-              <RoomChip number={r.rooms?.number ?? '—'} tone={tone} />
-              <div className="min-w-0">
-                <p className="truncate text-sm font-medium">{r.guests?.full_name ?? '—'}</p>
-                {meta && <p className="text-xs text-muted-foreground">{meta(r)}</p>}
-              </div>
-            </li>
-          ))}
-        </ul>
+    <button
+      type="button"
+      onClick={onClick}
+      aria-pressed={active}
+      className={cn(
+        'flex min-w-0 flex-1 flex-col items-start gap-1 border-b-[3px] px-3 pb-2.5 pt-2.5 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring md:px-4',
+        active ? 'border-b-primary bg-card' : 'border-b-transparent hover:bg-card/60'
       )}
-    </section>
-  )
-}
-
-function CardLink({ to, children }: { to: string; children: React.ReactNode }) {
-  return (
-    <Link
-      to={to}
-      className="inline-flex text-sm font-medium text-mint-strong underline-offset-4 hover:underline focus-visible:rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
     >
-      {children}
-    </Link>
+      <span className="text-xs font-semibold text-muted-foreground">{children}</span>
+      <span
+        className={cn(
+          'font-display-wide text-[30px] font-bold leading-none md:text-[37px]',
+          tone === 'alert' && count > 0 ? 'text-oxide' : 'text-foreground'
+        )}
+      >
+        {count}
+      </span>
+    </button>
   )
 }
 
@@ -245,463 +181,588 @@ function CardLink({ to, children }: { to: string; children: React.ReactNode }) {
 
 export function DashboardPage() {
   const { profile } = useAuth()
-  const isAdmin = profile?.role === 'admin'
-  const canSeeFinance = !!profile && FINANCE_ROLES.includes(profile.role)
-  const canSeeTodayPanel = !!profile && TODAY_PANEL_ROLES.includes(profile.role)
+  const actor = useActor()
+  const role = profile?.role
+  const isAdmin = role === 'admin'
+  const isStaff = !!role && STAFF_ROLES.includes(role)
+  const canSeeFinance = !!role && FINANCE_ROLES.includes(role)
+  const canClean = !!role && CLEANING_ROLES.includes(role)
   const now = React.useMemo(() => new Date(), [])
+  const todayStr = toLocalIsoDate(now)
 
-  const { data: userStats } = useQuery({
-    queryKey: ['dashboard-user-stats'],
-    queryFn: fetchUserStats,
-    enabled: isAdmin,
+  const [filter, setFilter] = React.useState<MovementFilter>('tudo')
+  const [selectedRoomId, setSelectedRoomId] = React.useState<string | null>(null)
+  const [booking, setBooking] = React.useState<ReservationDefaults | null>(null)
+  const panelRef = React.useRef<HTMLDivElement>(null)
+
+  // No celular a ficha fica abaixo do piso: rola até ela ao escolher um quarto.
+  React.useEffect(() => {
+    if (!selectedRoomId) return
+    const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    panelRef.current?.scrollIntoView({ block: 'nearest', behavior: reduce ? 'auto' : 'smooth' })
+  }, [selectedRoomId])
+
+  const { data: rooms, isLoading: loadingRooms } = useQuery({ queryKey: ['rooms-select'], queryFn: listRoomsWithType })
+  const { data: active } = useQuery({ queryKey: ['dashboard-active-reservations'], queryFn: fetchActiveReservations })
+  const { data: paidByReservation } = useQuery({
+    queryKey: ['dashboard-paid'],
+    queryFn: fetchPaidByReservation,
+    enabled: isStaff || canSeeFinance,
   })
-
-  const { data: roomStats, isLoading: loadingRooms } = useQuery({
-    queryKey: ['dashboard-room-stats'],
-    queryFn: fetchRoomStats,
-  })
-
-  const { data: revenueStats } = useQuery({
-    queryKey: ['dashboard-revenue'],
-    queryFn: fetchRevenueStats,
-    enabled: canSeeFinance,
-  })
-
-  const { data: todayReservations } = useQuery({
-    queryKey: ['dashboard-today-reservations'],
-    queryFn: fetchTodayReservations,
-    enabled: canSeeTodayPanel,
-  })
-
+  const { data: guests } = useQuery({ queryKey: ['guests-select'], queryFn: listActiveGuestsForSelect, enabled: isStaff })
+  const { data: revenue } = useQuery({ queryKey: ['dashboard-revenue'], queryFn: fetchRevenueStats, enabled: canSeeFinance })
+  const { data: userStats } = useQuery({ queryKey: ['dashboard-user-stats'], queryFn: listProfiles, enabled: isAdmin })
   const { data: auditLog, isError: auditError } = useQuery({
     queryKey: ['dashboard-audit-log'],
     queryFn: fetchAuditLog,
     enabled: isAdmin,
   })
-
   const actorIds = React.useMemo(
-    () =>
-      Array.from(
-        new Set((auditLog ?? []).map((entry) => entry.actor_id).filter((id): id is string => !!id))
-      ),
+    () => Array.from(new Set((auditLog ?? []).map((e) => e.actor_id).filter((id): id is string => !!id))),
     [auditLog]
   )
-
   const { data: actorNames } = useQuery({
     queryKey: ['dashboard-actor-names', actorIds],
     queryFn: () => fetchActorNames(actorIds),
     enabled: isAdmin && actorIds.length > 0,
   })
 
-  const roleCounts = React.useMemo(() => {
-    const counts = new Map<Role, number>()
-    for (const role of ROLES) counts.set(role, 0)
-    let activeCount = 0
-    let inactiveCount = 0
-    for (const user of userStats ?? []) {
-      counts.set(user.role, (counts.get(user.role) ?? 0) + 1)
-      if (user.active) activeCount++
-      else inactiveCount++
-    }
-    return { counts, activeCount, inactiveCount, total: (userStats ?? []).length }
-  }, [userStats])
+  // Ações do dia, direto do painel (funcionam sem internet, como na tela Reservas).
+  const checkin = useMutation({
+    mutationFn: (id: string) => actions.checkinReservation(actions.requireActor(actor), id),
+    onSuccess: () => toast.success('Check-in feito.'),
+    onError: (error) => toast.error(actions.actionErrorMessage(error, 'Não foi possível fazer o check-in.')),
+  })
+  const checkout = useMutation({
+    mutationFn: (id: string) => actions.checkoutReservation(actions.requireActor(actor), id),
+    onSuccess: () => toast.success('Check-out feito. O quarto foi para a limpeza.'),
+    onError: (error) => toast.error(actions.actionErrorMessage(error, 'Não foi possível fazer o check-out.')),
+  })
+  const markClean = useMutation({
+    mutationFn: (roomId: string) => actions.markRoomClean(actions.requireActor(actor), roomId),
+    onSuccess: () => toast.success('Quarto liberado.'),
+    onError: (error) => toast.error(actions.actionErrorMessage(error, 'Não foi possível marcar como limpo.')),
+  })
+  const busy = checkin.isPending || checkout.isPending || markClean.isPending
 
-  const occupancy = React.useMemo(() => {
-    const rooms = roomStats ?? []
+  const roomById = React.useMemo(() => new Map((rooms ?? []).map((r) => [r.id, r])), [rooms])
+
+  const counts = React.useMemo(() => {
     const byStatus = {} as Record<RoomStatus, number>
     for (const status of ROOM_STATUS_ORDER) byStatus[status] = 0
-    for (const room of rooms) byStatus[room.status] = (byStatus[room.status] ?? 0) + 1
-    const total = rooms.length
-    const rate = total > 0 ? Math.round((byStatus.ocupado / total) * 100) : 0
-    return {
-      total,
-      byStatus,
-      occupied: byStatus.ocupado,
-      available: byStatus.disponivel,
-      cleaning: byStatus.limpeza,
-      maintenance: byStatus.manutencao,
-      rate,
-    }
-  }, [roomStats])
+    for (const room of rooms ?? []) byStatus[room.status] += 1
+    return byStatus
+  }, [rooms])
+  const totalRooms = rooms?.length ?? 0
 
-  // Quadro de quartos: agrupa por andar quando o cadastro tem andar preenchido.
-  const roomBoard = React.useMemo(() => {
-    const rooms = [...(roomStats ?? [])].sort((a, b) => compareRoomNumbers(a.number, b.number))
-    const hasFloors = rooms.some((room) => room.floor && room.floor.trim() !== '')
-    if (!hasFloors) return [{ floor: null as string | null, rooms }]
-    const groups = new Map<string, DashboardRoom[]>()
-    for (const room of rooms) {
+  const movements = React.useMemo(() => {
+    const list: Movement[] = []
+    for (const r of active ?? []) {
+      if (r.status === 'confirmada' && r.check_in < todayStr) list.push({ kind: 'atrasado', reservation: r })
+      else if (r.status === 'confirmada' && r.check_in === todayStr) list.push({ kind: 'chegada', reservation: r })
+      else if (r.status === 'em_andamento' && r.check_out <= todayStr) list.push({ kind: 'saida', reservation: r })
+    }
+    const order: Record<MovementKind, number> = { atrasado: 0, chegada: 1, saida: 2 }
+    return list.sort(
+      (a, b) =>
+        order[a.kind] - order[b.kind] ||
+        compareRoomNumbers(a.reservation.rooms?.number ?? '', b.reservation.rooms?.number ?? '')
+    )
+  }, [active, todayStr])
+
+  const movementCount = (kind: MovementKind) => movements.filter((m) => m.kind === kind).length
+  const visibleMovements = filter === 'tudo' ? movements : movements.filter((m) => m.kind === filter)
+
+  const balanceOf = React.useCallback(
+    (r: ReservationWithRelations) =>
+      r.daily_rate * nightsBetween(r.check_in, r.check_out) - (paidByReservation?.get(r.id) ?? 0),
+    [paidByReservation]
+  )
+
+  // Piso: agrupa por andar quando o cadastro tem andar preenchido.
+  const floors = React.useMemo(() => {
+    const list = rooms ?? []
+    if (!list.some((room) => room.floor && room.floor.trim() !== '')) return [{ floor: null as string | null, rooms: list }]
+    const groups = new Map<string, RoomOption[]>()
+    for (const room of list) {
       const key = room.floor?.trim() || 'Sem andar'
-      const list = groups.get(key) ?? []
-      list.push(room)
-      groups.set(key, list)
+      groups.set(key, [...(groups.get(key) ?? []), room])
     }
     return Array.from(groups.entries())
       .sort(([a], [b]) => (a === 'Sem andar' ? 1 : b === 'Sem andar' ? -1 : compareRoomNumbers(a, b)))
       .map(([floor, list]) => ({ floor, rooms: list }))
-  }, [roomStats])
-
-  const revenue = React.useMemo(() => {
-    const faturado = (revenueStats?.reservations ?? []).reduce(
-      (sum, r) => sum + r.daily_rate * nightsBetween(r.check_in, r.check_out),
-      0
-    )
-    const recebido = (revenueStats?.payments ?? []).reduce((sum, p) => sum + Number(p.amount), 0)
-    return { faturado, recebido, pendente: faturado - recebido }
-  }, [revenueStats])
-
-  const today = React.useMemo(() => {
-    const todayStr = toIsoDate(new Date())
-    const reservations = todayReservations ?? []
-    return {
-      arrivals: reservations.filter((r) => r.status === 'confirmada' && r.check_in === todayStr),
-      departures: reservations.filter((r) => r.status === 'em_andamento' && r.check_out === todayStr),
-      overdue: reservations.filter((r) => r.status === 'confirmada' && r.check_in < todayStr),
-    }
-  }, [todayReservations])
+  }, [rooms])
 
   const reminders = React.useMemo(() => {
-    const reservations = todayReservations ?? []
-    const now = new Date()
-    const todayStr = toIsoDate(now)
-    const tomorrowStr = toIsoDate(addDaysToDate(now, 1))
-    const windowEndStr = toIsoDate(addDaysToDate(now, REMINDER_WINDOW_DAYS))
-
+    const reservations = active ?? []
+    const tomorrowStr = toLocalIsoDate(addDaysToDate(now, 1))
+    const windowEndStr = toLocalIsoDate(addDaysToDate(now, REMINDER_WINDOW_DAYS))
     const tomorrowArrivals = reservations.filter((r) => r.status === 'confirmada' && r.check_in === tomorrowStr)
-
-    // Hóspedes hospedados agora ou que chegam nos próximos dias — só esses fazem sentido pra parabenizar.
-    const hostedSoon = reservations.filter(
-      (r) =>
-        r.status === 'em_andamento' ||
-        (r.status === 'confirmada' && r.check_in >= todayStr && r.check_in <= windowEndStr)
-    )
-
-    const seenGuests = new Set<string>()
+    const seen = new Set<string>()
     const birthdays: { guestId: string; name: string; daysUntil: number }[] = []
-    for (const r of hostedSoon) {
+    for (const r of reservations) {
+      const hostedSoon =
+        r.status === 'em_andamento' || (r.status === 'confirmada' && r.check_in >= todayStr && r.check_in <= windowEndStr)
       const birthDate = r.guests?.birth_date
-      if (!birthDate || seenGuests.has(r.guest_id)) continue
-      seenGuests.add(r.guest_id)
+      if (!hostedSoon || !birthDate || seen.has(r.guest_id)) continue
+      seen.add(r.guest_id)
       const daysUntil = daysUntilNextBirthday(birthDate, now)
-      if (daysUntil <= REMINDER_WINDOW_DAYS) {
-        birthdays.push({ guestId: r.guest_id, name: r.guests?.full_name ?? '—', daysUntil })
-      }
+      if (daysUntil <= REMINDER_WINDOW_DAYS) birthdays.push({ guestId: r.guest_id, name: guestLabel(r), daysUntil })
     }
     birthdays.sort((a, b) => a.daysUntil - b.daysUntil)
-
     return { tomorrowArrivals, birthdays }
-  }, [todayReservations])
+  }, [active, now, todayStr])
 
-  const hasReminders = reminders.tomorrowArrivals.length > 0 || reminders.birthdays.length > 0
-  const hasSideColumn = canSeeTodayPanel || canSeeFinance
-  const receivedShare = revenue.faturado > 0 ? Math.min(100, Math.round((revenue.recebido / revenue.faturado) * 100)) : 0
+  const roleCounts = React.useMemo(() => {
+    const byRole = new Map<Role, number>()
+    for (const r of ROLES) byRole.set(r, 0)
+    let activeUsers = 0
+    for (const user of userStats ?? []) {
+      byRole.set(user.role, (byRole.get(user.role) ?? 0) + 1)
+      if (user.active) activeUsers++
+    }
+    return { byRole, active: activeUsers, total: (userStats ?? []).length }
+  }, [userStats])
 
+  const selectedRoom = selectedRoomId ? roomById.get(selectedRoomId) : undefined
+  const roomStay = selectedRoom ? (active ?? []).find((r) => r.room_id === selectedRoom.id && r.status === 'em_andamento') : undefined
+  const roomNext = selectedRoom
+    ? (active ?? [])
+        .filter((r) => r.room_id === selectedRoom.id && r.status === 'confirmada')
+        .sort((a, b) => a.check_in.localeCompare(b.check_in))[0]
+    : undefined
+  const cleaningRooms = (rooms ?? []).filter((r) => r.status === 'limpeza')
   const firstName = profile?.full_name.split(' ')[0]
+  const bandCount = Number(isStaff) + Number(canSeeFinance) + Number(isAdmin)
+
+  function movementDetail(m: Movement): React.ReactNode {
+    const r = m.reservation
+    const nights = nightsBetween(r.check_in, r.check_out)
+    const occupant = r.occupant_name ? ` Ocupante: ${r.occupant_name}.` : ''
+    if (m.kind === 'atrasado') return <span className="text-oxide">Era para chegar em {shortDate(r.check_in)}.{occupant}</span>
+    if (m.kind === 'chegada') return `Chega hoje, ${nights} noite${nights !== 1 ? 's' : ''}.${occupant}`
+    const balance = balanceOf(r)
+    const when = r.check_out < todayStr ? `Saída era em ${shortDate(r.check_out)}.` : 'Sai hoje.'
+    return (
+      <>
+        {when}{' '}
+        {balance > 0.009 ? (
+          <span className="font-semibold text-oxide">Falta receber {formatCurrency(balance)}</span>
+        ) : (
+          'Pagamento em dia.'
+        )}
+      </>
+    )
+  }
 
   return (
     <div className="page">
-      <PageHeader
-        title={`${greeting(now)}${firstName ? `, ${firstName}` : ''}`}
-        description={longDateLabel(now)}
-        actions={
-          <>
-            <Button variant="outline" asChild>
-              <Link to="/mapa">Mapa de ocupação</Link>
-            </Button>
-            <Button asChild>
-              <Link to="/reservas">Ir para reservas</Link>
-            </Button>
-          </>
-        }
-      />
+      <header>
+        <h1 className="font-display-wide text-[30px] font-bold leading-[1.05] tracking-[-0.01em] text-pine md:text-[40px]">
+          {dayTitle(now)}
+        </h1>
+        <p className="mt-2 text-sm text-muted-foreground">
+          {greeting(now)}
+          {firstName ? `, ${firstName}` : ''}. {counts.ocupado} de {totalRooms} quartos ocupados
+          {counts.limpeza > 0 ? `, ${counts.limpeza} aguardando limpeza` : ''}.
+        </p>
+      </header>
 
-      {/* Faixa de indicadores */}
-      {occupancy.total > 0 && (
-        <Card className="grid grid-cols-2 gap-px overflow-hidden bg-border/70 lg:grid-cols-4">
-          <StatCell
-            label="Ocupação agora"
-            value={`${occupancy.rate}%`}
-            detail={`${occupancy.occupied} de ${occupancy.total} quartos ocupados`}
-          >
-            <div className="mt-3 flex h-1.5 overflow-hidden rounded-full bg-muted" aria-hidden="true">
-              {ROOM_STATUS_ORDER.map((status) =>
-                occupancy.byStatus[status] > 0 ? (
-                  <span
-                    key={status}
-                    className={ROOM_STATUS_DOT[status]}
-                    style={{ width: `${(occupancy.byStatus[status] / occupancy.total) * 100}%` }}
-                  />
-                ) : null
-              )}
-            </div>
-          </StatCell>
-          {canSeeTodayPanel ? (
+      <div className="grid grid-cols-1 gap-x-10 gap-y-9 xl:grid-cols-[minmax(0,1fr)_minmax(0,1.1fr)]">
+        {/* Coluna do dia */}
+        <section aria-labelledby="movimento-titulo" className="min-w-0">
+          {isStaff ? (
             <>
-              <StatCell
-                label="Chegadas hoje"
-                value={String(today.arrivals.length)}
-                detail={
-                  today.overdue.length > 0
-                    ? `${today.overdue.length} check-in${today.overdue.length > 1 ? 's' : ''} em atraso`
-                    : 'Nenhum check-in em atraso'
-                }
-                detailTone={today.overdue.length > 0 ? 'alert' : 'muted'}
-              />
-              <StatCell
-                label="Saídas hoje"
-                value={String(today.departures.length)}
-                detail="Check-outs previstos para hoje"
-              />
+              <SectionTitle>
+                <span id="movimento-titulo">Movimento de hoje</span>
+              </SectionTitle>
+              <div
+                className="flex divide-x divide-grout border-b border-t-[3px] border-b-grout border-t-pine"
+                role="group"
+                aria-label="Filtrar movimento"
+              >
+                <FilterButton active={filter === 'tudo'} count={movements.length} onClick={() => setFilter('tudo')}>
+                  Tudo
+                </FilterButton>
+                <FilterButton
+                  active={filter === 'atrasado'}
+                  count={movementCount('atrasado')}
+                  tone="alert"
+                  onClick={() => setFilter('atrasado')}
+                >
+                  Atrasados
+                </FilterButton>
+                <FilterButton active={filter === 'chegada'} count={movementCount('chegada')} onClick={() => setFilter('chegada')}>
+                  Chegadas
+                </FilterButton>
+                <FilterButton active={filter === 'saida'} count={movementCount('saida')} onClick={() => setFilter('saida')}>
+                  Saídas
+                </FilterButton>
+              </div>
+
+              {visibleMovements.length === 0 ? (
+                <p className="border-b border-grout py-6 text-sm text-muted-foreground">
+                  {filter === 'tudo'
+                    ? 'Nenhuma chegada ou saída para hoje. As próximas aparecem em "Próximos dias", logo abaixo.'
+                    : 'Nada nesta lista agora.'}
+                </p>
+              ) : (
+                <ul>
+                  {visibleMovements.map((m) => {
+                    const r = m.reservation
+                    const room = roomById.get(r.room_id)
+                    return (
+                      <li key={`${m.kind}-${r.id}`} className="flex items-center gap-3 border-b border-grout py-3">
+                        <RoomTile
+                          number={r.rooms?.number ?? '?'}
+                          status={room?.status ?? 'disponivel'}
+                          size="chip"
+                          onClick={room ? () => setSelectedRoomId(room.id) : undefined}
+                        />
+                        <div className="min-w-0 flex-1">
+                          <p className="flex flex-wrap items-center gap-2 font-semibold leading-snug">
+                            <span className="truncate">{guestLabel(r)}</span>
+                            <PendingBadge entity={`reservations:${r.id}`} />
+                          </p>
+                          <p className="text-[13px] leading-snug text-muted-foreground">{movementDetail(m)}</p>
+                        </div>
+                        {m.kind === 'saida' ? (
+                          <Button size="sm" variant="outline" disabled={busy} onClick={() => checkout.mutate(r.id)}>
+                            Fazer check-out
+                          </Button>
+                        ) : (
+                          <Button size="sm" disabled={busy} onClick={() => checkin.mutate(r.id)}>
+                            Fazer check-in
+                          </Button>
+                        )}
+                      </li>
+                    )
+                  })}
+                </ul>
+              )}
+              <p className="mt-3">
+                <Link to="/reservas" className="text-sm font-semibold text-primary underline decoration-primary/30 underline-offset-4 hover:decoration-primary">
+                  Ver todas as reservas
+                </Link>
+              </p>
             </>
           ) : (
             <>
-              <StatCell label="Aguardando limpeza" value={String(occupancy.cleaning)} detail="Liberados após a limpeza" />
-              <StatCell label="Em manutenção" value={String(occupancy.maintenance)} detail="Fora de uso no momento" />
-            </>
-          )}
-          <StatCell
-            label="Livres para hospedar"
-            value={String(occupancy.available)}
-            detail={
-              occupancy.cleaning > 0 ? `Mais ${occupancy.cleaning} depois da limpeza` : 'Limpos e disponíveis'
-            }
-          />
-        </Card>
-      )}
-
-      <div className={cn('grid grid-cols-1 gap-6', hasSideColumn && 'lg:grid-cols-3')}>
-        {/* Quadro de quartos */}
-        <Card className={cn('self-start', hasSideColumn && 'lg:col-span-2')}>
-          <CardHeader className="gap-3 space-y-0 sm:flex-row sm:items-start sm:justify-between">
-            <div className="space-y-1">
-              <CardTitle>Quadro de quartos</CardTitle>
-              <CardDescription>Situação atual de cada quarto. Clique num quarto para ver os detalhes.</CardDescription>
-            </div>
-            {occupancy.total > 0 && (
-              <ul className="flex flex-wrap gap-x-4 gap-y-1.5 text-xs text-muted-foreground sm:max-w-[45%] sm:justify-end">
-                {ROOM_STATUS_ORDER.filter(
-                  (status) => occupancy.byStatus[status] > 0 || status === 'disponivel' || status === 'ocupado'
-                ).map((status) => (
-                  <li key={status} className="flex items-center gap-1.5">
-                    <span className={cn('h-2.5 w-2.5 rounded-[3px]', ROOM_STATUS_DOT[status])} />
-                    {ROOM_LEGEND_LABELS[status]}
-                    <span className="font-display font-semibold text-foreground">{occupancy.byStatus[status]}</span>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </CardHeader>
-          <CardContent className="space-y-5">
-            {loadingRooms && <p className="text-sm text-muted-foreground">Carregando quartos...</p>}
-            {!loadingRooms && occupancy.total === 0 && (
-              <div className="rounded-lg border border-dashed p-6 text-center">
-                <p className="text-sm text-muted-foreground">Nenhum quarto cadastrado ainda.</p>
-                <div className="mt-3">
-                  <CardLink to="/quartos">Cadastrar quartos</CardLink>
-                </div>
-              </div>
-            )}
-            {roomBoard.map((group) => (
-              <div key={group.floor ?? 'todos'} className="space-y-2">
-                {group.floor && (
-                  <p className="text-xs font-semibold text-muted-foreground">
-                    {group.floor === 'Sem andar' ? 'Sem andar cadastrado' : `Andar ${group.floor}`}
-                  </p>
-                )}
-                <ul className="grid grid-cols-[repeat(auto-fill,minmax(3.5rem,1fr))] gap-1.5">
-                  {group.rooms.map((room) => (
-                    <li key={room.id}>
-                      <Link
-                        to={`/quartos?q=${encodeURIComponent(room.number)}`}
-                        title={`Quarto ${room.number}: ${ROOM_STATUS_LABELS[room.status]}`}
-                        aria-label={`Quarto ${room.number}, ${ROOM_STATUS_LABELS[room.status]}`}
-                        className={cn(
-                          'relative flex h-12 items-center justify-center rounded-md border font-display text-[15px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2',
-                          ROOM_TILE_CLASSES[room.status]
-                        )}
-                      >
-                        {room.number}
-                        {room.status === 'limpeza' && (
-                          <Sparkles className="absolute right-1 top-1 h-3 w-3 opacity-70" aria-hidden="true" />
-                        )}
-                        {room.status === 'manutencao' && (
-                          <Wrench className="absolute right-1 top-1 h-3 w-3 opacity-70" aria-hidden="true" />
-                        )}
-                      </Link>
+              <SectionTitle>
+                <span id="movimento-titulo">Para limpar agora</span>
+              </SectionTitle>
+              {cleaningRooms.length === 0 ? (
+                <p className="border-y border-grout py-6 text-sm text-muted-foreground">Nenhum quarto esperando limpeza.</p>
+              ) : (
+                <ul className="border-t border-grout">
+                  {cleaningRooms.map((room) => (
+                    <li key={room.id} className="flex items-center gap-3 border-b border-grout py-3">
+                      <RoomTile number={room.number} status={room.status} size="chip" onClick={() => setSelectedRoomId(room.id)} />
+                      <p className="min-w-0 flex-1 font-semibold">
+                        Quarto {room.number}
+                        <span className="block text-[13px] font-normal text-muted-foreground">{room.room_types?.name}</span>
+                      </p>
+                      {canClean && (
+                        <Button size="sm" disabled={busy} onClick={() => markClean.mutate(room.id)}>
+                          Marcar como limpo
+                        </Button>
+                      )}
                     </li>
                   ))}
                 </ul>
+              )}
+            </>
+          )}
+        </section>
+
+        {/* Piso de quartos */}
+        <section aria-labelledby="piso-titulo" className="min-w-0">
+          <SectionTitle
+            aside={
+              totalRooms > 0 && (
+                <ul className="flex flex-wrap gap-x-4 gap-y-1 text-[13px] text-muted-foreground">
+                  {ROOM_STATUS_ORDER.filter((s) => counts[s] > 0 || s === 'ocupado' || s === 'disponivel').map((s) => (
+                    <li key={s} className="flex items-center gap-1.5">
+                      <RoomTile status={s} size="swatch" />
+                      <span className="font-semibold text-foreground">{counts[s]}</span> {ROOM_LEGEND_LABELS[s]}
+                    </li>
+                  ))}
+                </ul>
+              )
+            }
+          >
+            <span id="piso-titulo">Quartos</span>
+          </SectionTitle>
+
+          {loadingRooms && <p className="text-sm text-muted-foreground">Carregando quartos...</p>}
+          {!loadingRooms && totalRooms === 0 && (
+            <p className="border-y border-grout py-6 text-sm text-muted-foreground">
+              Nenhum quarto cadastrado.{' '}
+              <Link to="/quartos" className="font-semibold text-primary underline underline-offset-4">
+                Cadastrar quartos
+              </Link>
+            </p>
+          )}
+
+          <div>
+            {floors.map((group, index) => (
+              <div key={group.floor ?? 'todos'}>
+                {/* Entre um andar e outro, a barra de ladrilho decorado, como na barra de um piso de casa. */}
+                {index > 0 && <div className="barra-ladrilho barra-fina my-4 h-[11px]" aria-hidden="true" />}
+                {group.floor && (
+                  <p className="mb-1.5 text-xs font-semibold text-muted-foreground">
+                    {group.floor === 'Sem andar' ? 'Sem andar cadastrado' : `Andar ${group.floor}`}
+                  </p>
+                )}
+                <div className="grid grid-cols-[repeat(auto-fill,minmax(3.1rem,1fr))] gap-[3px] p-[1.5px]">
+                  {group.rooms.map((room) => (
+                    <RoomTile
+                      key={room.id}
+                      number={room.number}
+                      status={room.status}
+                      selected={room.id === selectedRoomId}
+                      onClick={() => setSelectedRoomId(room.id === selectedRoomId ? null : room.id)}
+                    />
+                  ))}
+                </div>
               </div>
             ))}
-          </CardContent>
-        </Card>
+          </div>
 
-        {hasSideColumn && (
-          <div className="space-y-6">
-            {canSeeTodayPanel && (
-              <Card>
-                <CardHeader>
-                  <CardTitle>Movimento de hoje</CardTitle>
-                  <CardDescription>Quem chega, quem sai e quem ainda não apareceu.</CardDescription>
-                </CardHeader>
-                <CardContent className="space-y-5">
-                  <MovementList
-                    icon={AlertTriangle}
-                    title="Check-in em atraso"
-                    items={today.overdue}
-                    tone="alert"
-                    meta={(r) => `Previsto para ${new Date(`${r.check_in}T00:00:00`).toLocaleDateString('pt-BR')}`}
-                  />
-                  <MovementList icon={LogIn} title="Chegadas" items={today.arrivals} emptyText="Nenhuma chegada prevista." />
-                  <MovementList
-                    icon={LogOut}
-                    title="Saídas"
-                    items={today.departures}
-                    emptyText="Nenhuma saída prevista."
-                  />
-                  <CardLink to="/reservas">Ver todas as reservas</CardLink>
-                </CardContent>
-              </Card>
-            )}
+          {/* Ficha do quarto escolhido no piso */}
+          <div ref={panelRef} aria-live="polite" className="mt-4 scroll-mt-20">
+            {selectedRoom ? (
+              <div
+                key={selectedRoom.id}
+                className="border border-grout bg-card p-4 duration-200 ease-out animate-in fade-in-0 slide-in-from-top-1"
+              >
+                <div className="flex items-start gap-3">
+                  <RoomTile number={selectedRoom.number} status={selectedRoom.status} size="chip" />
+                  <div className="min-w-0 flex-1">
+                    <h3 className="text-lg font-bold leading-tight">Quarto {selectedRoom.number}</h3>
+                    <p className="text-[13px] text-muted-foreground">
+                      {selectedRoom.room_types?.name ?? 'Sem tipo'}
+                      {selectedRoom.floor ? `, andar ${selectedRoom.floor}` : ''}
+                    </p>
+                  </div>
+                  <Badge variant={roomStatusVariant(selectedRoom.status)}>{ROOM_STATUS_LABELS[selectedRoom.status]}</Badge>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedRoomId(null)}
+                    aria-label="Fechar ficha do quarto"
+                    className="rounded-md p-1 text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                </div>
 
-            {canSeeTodayPanel && hasReminders && (
-              <Card>
-                <CardHeader>
-                  <CardTitle>Próximos dias</CardTitle>
-                  <CardDescription>Chegadas de amanhã e aniversários nos próximos {REMINDER_WINDOW_DAYS} dias.</CardDescription>
-                </CardHeader>
-                <CardContent className="space-y-5">
-                  <MovementList icon={LogIn} title="Chegam amanhã" items={reminders.tomorrowArrivals} />
-                  {reminders.birthdays.length > 0 && (
-                    <section className="space-y-2">
-                      <h3 className="flex items-center gap-2 font-sans text-sm font-semibold">
-                        <Cake className="h-4 w-4 text-mint-strong" />
-                        Aniversários
-                        <span className="ml-auto font-display text-sm text-muted-foreground">
-                          {reminders.birthdays.length}
-                        </span>
-                      </h3>
-                      <ul className="space-y-1.5">
-                        {reminders.birthdays.map((b) => (
-                          <li key={b.guestId} className="flex items-center justify-between gap-3 text-sm">
-                            <span className="truncate font-medium">{b.name}</span>
-                            <Badge variant={b.daysUntil === 0 ? 'success' : 'secondary'}>
-                              {b.daysUntil === 0 ? 'Hoje' : b.daysUntil === 1 ? 'Amanhã' : `Em ${b.daysUntil} dias`}
-                            </Badge>
-                          </li>
-                        ))}
-                      </ul>
-                    </section>
-                  )}
-                </CardContent>
-              </Card>
-            )}
-
-            {canSeeFinance && (
-              <Card>
-                <CardHeader>
-                  <CardTitle>Financeiro</CardTitle>
-                  <CardDescription>Total acumulado desde o início do sistema.</CardDescription>
-                </CardHeader>
-                <CardContent className="space-y-4">
-                  <dl className="space-y-2.5 text-sm">
-                    <div className="flex items-baseline justify-between gap-3">
-                      <dt className="text-muted-foreground">Faturado</dt>
-                      <dd className="font-display text-base font-semibold">{formatCurrency(revenue.faturado)}</dd>
-                    </div>
-                    <div className="flex items-baseline justify-between gap-3">
-                      <dt className="text-muted-foreground">Recebido</dt>
-                      <dd className="font-display text-base font-semibold text-mint-strong">
-                        {formatCurrency(revenue.recebido)}
+                <dl className="mt-3 space-y-1.5 border-t border-grout pt-3 text-sm">
+                  {roomStay && (
+                    <div className="flex flex-wrap justify-between gap-x-3">
+                      <dt className="text-muted-foreground">Hospedado</dt>
+                      <dd className="text-right font-semibold">
+                        {roomStay.occupant_name || guestLabel(roomStay)}, sai {shortDate(roomStay.check_out)}
+                        {isStaff && balanceOf(roomStay) > 0.009 && (
+                          <span className="block font-normal text-oxide">Falta receber {formatCurrency(balanceOf(roomStay))}</span>
+                        )}
                       </dd>
                     </div>
-                    <div className="flex items-baseline justify-between gap-3">
-                      <dt className="text-muted-foreground">Pendente</dt>
-                      <dd className="font-display text-base font-semibold">{formatCurrency(revenue.pendente)}</dd>
+                  )}
+                  {roomNext && (
+                    <div className="flex flex-wrap justify-between gap-x-3">
+                      <dt className="text-muted-foreground">Próxima chegada</dt>
+                      <dd className="text-right font-semibold">
+                        {guestLabel(roomNext)}, {shortDate(roomNext.check_in)}
+                      </dd>
                     </div>
-                  </dl>
-                  <div>
-                    <div className="h-1.5 overflow-hidden rounded-full bg-muted" aria-hidden="true">
-                      <div className="h-full rounded-full bg-mint" style={{ width: `${receivedShare}%` }} />
-                    </div>
-                    <p className="mt-1.5 text-xs text-muted-foreground">{receivedShare}% do faturado já foi recebido</p>
-                  </div>
-                  <CardLink to="/financeiro">Abrir financeiro</CardLink>
-                </CardContent>
-              </Card>
+                  )}
+                  {!roomStay && !roomNext && <p className="text-muted-foreground">Nenhuma reserva ativa para este quarto.</p>}
+                </dl>
+
+                <div className="mt-4 flex flex-wrap gap-2">
+                  {isStaff && roomStay && (
+                    <Button size="sm" variant="outline" disabled={busy} onClick={() => checkout.mutate(roomStay.id)}>
+                      Fazer check-out
+                    </Button>
+                  )}
+                  {isStaff && !roomStay && roomNext && roomNext.check_in <= todayStr && (
+                    <Button size="sm" disabled={busy} onClick={() => checkin.mutate(roomNext.id)}>
+                      Fazer check-in
+                    </Button>
+                  )}
+                  {canClean && selectedRoom.status === 'limpeza' && (
+                    <Button size="sm" disabled={busy} onClick={() => markClean.mutate(selectedRoom.id)}>
+                      Marcar como limpo
+                    </Button>
+                  )}
+                  {isStaff && selectedRoom.status !== 'inativo' && (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() =>
+                        setBooking({
+                          room_id: selectedRoom.id,
+                          check_in: roomStay && roomStay.check_out > todayStr ? roomStay.check_out : todayStr,
+                        })
+                      }
+                    >
+                      Nova reserva neste quarto
+                    </Button>
+                  )}
+                  <Button size="sm" variant="ghost" asChild>
+                    <Link to={`/quartos?q=${encodeURIComponent(selectedRoom.number)}`}>Abrir em Quartos</Link>
+                  </Button>
+                </div>
+              </div>
+            ) : (
+              totalRooms > 0 && (
+                <p className="text-[13px] text-muted-foreground">Toque num quarto para ver quem está nele e agir dali mesmo.</p>
+              )
             )}
           </div>
-        )}
+        </section>
       </div>
 
-      {isAdmin && (
-        <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
-          <Card className="lg:col-span-2">
-            <CardHeader>
-              <CardTitle>Atividade recente</CardTitle>
-              <CardDescription>Últimas alterações em usuários, reservas e pagamentos.</CardDescription>
-            </CardHeader>
-            <CardContent className="space-y-4">
-              {auditError && (
-                <p className="text-sm text-muted-foreground">Precisa de internet para mostrar a atividade recente.</p>
+      {/* Depois do dia: o que vem, o dinheiro e a equipe. Uma faixa só, colunas separadas por rejunte. */}
+      {bandCount > 0 && (
+        <div
+          className={cn(
+            'grid grid-cols-1 gap-px border-b border-t-[3px] border-b-grout border-t-pine bg-grout',
+            bandCount >= 2 && 'md:grid-cols-2',
+            bandCount === 3 && 'xl:grid-cols-3 md:[&>*:last-child]:col-span-2 xl:[&>*:last-child]:col-span-1'
+          )}
+        >
+          {isStaff && (
+            <section className="space-y-4 bg-background py-5 md:px-6">
+              <div>
+                <h2 className="text-lg font-bold leading-tight">Próximos dias</h2>
+                <p className="mt-1 text-sm text-muted-foreground">
+                  Chegadas de amanhã e aniversários nos próximos {REMINDER_WINDOW_DAYS} dias.
+                </p>
+              </div>
+              {reminders.tomorrowArrivals.length === 0 && reminders.birthdays.length === 0 && (
+                <p className="text-sm text-muted-foreground">Nenhuma chegada amanhã e nenhum aniversário na semana.</p>
               )}
+              {reminders.tomorrowArrivals.length > 0 && (
+                <div>
+                  <p className="mb-1.5 flex items-center gap-2 text-sm font-semibold">
+                    <LogIn className="h-4 w-4 text-mint-strong" /> Chegam amanhã
+                  </p>
+                  <ul className="space-y-1.5">
+                    {reminders.tomorrowArrivals.map((r) => (
+                      <li key={r.id} className="flex items-center gap-2.5 text-sm">
+                        <span className="w-8 shrink-0 font-display font-bold">{r.rooms?.number ?? '?'}</span>
+                        <span className="truncate">{guestLabel(r)}</span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+              {reminders.birthdays.length > 0 && (
+                <div>
+                  <p className="mb-1.5 flex items-center gap-2 text-sm font-semibold">
+                    <Cake className="h-4 w-4 text-mint-strong" /> Aniversários
+                  </p>
+                  <ul className="space-y-1.5">
+                    {reminders.birthdays.map((b) => (
+                      <li key={b.guestId} className="flex items-center justify-between gap-3 text-sm">
+                        <span className="truncate">{b.name}</span>
+                        <Badge variant={b.daysUntil === 0 ? 'success' : 'secondary'}>
+                          {b.daysUntil === 0 ? 'Hoje' : b.daysUntil === 1 ? 'Amanhã' : `Em ${b.daysUntil} dias`}
+                        </Badge>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+            </section>
+          )}
+
+          {canSeeFinance && (
+            <section className="space-y-4 bg-background py-5 md:px-6">
+              <div>
+                <h2 className="text-lg font-bold leading-tight">Financeiro</h2>
+                <p className="mt-1 text-sm text-muted-foreground">Total acumulado desde o início do sistema.</p>
+              </div>
+              {revenue ? (
+                <dl className="space-y-2 text-sm">
+                  <div className="flex items-baseline justify-between gap-3">
+                    <dt className="text-muted-foreground">Faturado</dt>
+                    <dd className="font-display text-base font-bold">{formatCurrency(revenue.faturado)}</dd>
+                  </div>
+                  <div className="flex items-baseline justify-between gap-3">
+                    <dt className="text-muted-foreground">Recebido</dt>
+                    <dd className="font-display text-base font-bold text-mint-strong">{formatCurrency(revenue.recebido)}</dd>
+                  </div>
+                  <div className="flex items-baseline justify-between gap-3 border-t border-grout pt-2">
+                    <dt className="text-muted-foreground">Falta receber</dt>
+                    <dd className="font-display text-base font-bold">{formatCurrency(revenue.faturado - revenue.recebido)}</dd>
+                  </div>
+                </dl>
+              ) : (
+                <p className="text-sm text-muted-foreground">Calculando...</p>
+              )}
+              <Link
+                to="/financeiro"
+                className="inline-block text-sm font-semibold text-primary underline decoration-primary/30 underline-offset-4 hover:decoration-primary"
+              >
+                Abrir financeiro
+              </Link>
+            </section>
+          )}
+
+          {isAdmin && (
+            <section className="space-y-4 bg-background py-5 md:px-6">
+              <div>
+                <h2 className="text-lg font-bold leading-tight">Atividade recente</h2>
+                <p className="mt-1 text-sm text-muted-foreground">Últimas alterações em usuários, reservas e pagamentos.</p>
+              </div>
+              {auditError && <p className="text-sm text-muted-foreground">Precisa de internet para mostrar a atividade recente.</p>}
               {!auditError && (auditLog ?? []).length === 0 && (
                 <p className="text-sm text-muted-foreground">Nenhuma atividade registrada ainda.</p>
               )}
-              <ol className="relative space-y-3 border-l border-border pl-5">
-                {(auditLog ?? []).map((entry) => (
-                  <li key={entry.id} className="relative text-sm">
-                    <span
-                      className={cn(
-                        'absolute -left-[25px] top-1.5 h-2 w-2 rounded-full ring-4 ring-card',
-                        entry.action === 'delete' ? 'bg-destructive' : entry.action === 'create' ? 'bg-mint' : 'bg-pine/40'
-                      )}
-                      aria-hidden="true"
-                    />
-                    <p>
-                      <span className="font-medium">
-                        {entry.actor_id ? actorNames?.[entry.actor_id] ?? 'Alguém' : 'Sistema'}
-                      </span>{' '}
-                      {AUDIT_ACTION_LABELS[entry.action] ?? entry.action}{' '}
-                      {AUDIT_ENTITY_LABELS[entry.entity] ?? entry.entity}
-                    </p>
-                    <p className="text-xs text-muted-foreground">
+              <ol className="space-y-2.5">
+                {(auditLog ?? []).slice(0, 6).map((entry) => (
+                  <li key={entry.id} className="text-sm leading-snug">
+                    <span className="font-semibold">{entry.actor_id ? actorNames?.[entry.actor_id] ?? 'Alguém' : 'Sistema'}</span>{' '}
+                    {AUDIT_ACTION_LABELS[entry.action] ?? entry.action} {AUDIT_ENTITY_LABELS[entry.entity] ?? entry.entity}
+                    <span className="block text-xs text-muted-foreground">
                       {new Date(entry.created_at).toLocaleString('pt-BR', {
                         day: '2-digit',
                         month: '2-digit',
                         hour: '2-digit',
                         minute: '2-digit',
                       })}
-                    </p>
+                    </span>
                   </li>
                 ))}
               </ol>
-              <CardLink to="/auditoria">Ver histórico completo</CardLink>
-            </CardContent>
-          </Card>
-
-          <Card>
-            <CardHeader>
-              <CardTitle>Equipe</CardTitle>
-              <CardDescription>
-                {roleCounts.total} usuário{roleCounts.total !== 1 ? 's' : ''}, {roleCounts.activeCount} ativo
-                {roleCounts.activeCount !== 1 ? 's' : ''}
-                {roleCounts.inactiveCount > 0 ? ` e ${roleCounts.inactiveCount} inativo${roleCounts.inactiveCount !== 1 ? 's' : ''}` : ''}
-              </CardDescription>
-            </CardHeader>
-            <CardContent className="space-y-4">
-              <dl className="space-y-2">
-                {ROLES.map((role) => (
-                  <div key={role} className="flex items-center justify-between text-sm">
-                    <dt className="text-muted-foreground">{ROLE_LABELS[role]}</dt>
-                    <dd className="font-display font-semibold">{roleCounts.counts.get(role) ?? 0}</dd>
-                  </div>
-                ))}
-              </dl>
-              <CardLink to="/usuarios">Gerenciar usuários</CardLink>
-            </CardContent>
-          </Card>
+              <p className="flex flex-wrap gap-x-4 gap-y-1 border-t border-grout pt-3 text-sm">
+                <Link to="/auditoria" className="font-semibold text-primary underline decoration-primary/30 underline-offset-4 hover:decoration-primary">
+                  Histórico completo
+                </Link>
+                <Link to="/usuarios" className="font-semibold text-primary underline decoration-primary/30 underline-offset-4 hover:decoration-primary">
+                  Equipe: {roleCounts.active} de {roleCounts.total} ativos
+                </Link>
+              </p>
+              <p className="text-xs text-muted-foreground">
+                {ROLES.filter((r) => (roleCounts.byRole.get(r) ?? 0) > 0)
+                  .map((r) => `${ROLE_LABELS[r]}: ${roleCounts.byRole.get(r)}`)
+                  .join(', ')}
+              </p>
+            </section>
+          )}
         </div>
+      )}
+
+      {isStaff && (
+        <ReservationDialog
+          guests={guests ?? []}
+          rooms={rooms ?? []}
+          open={booking !== null}
+          onOpenChange={(next) => !next && setBooking(null)}
+          defaults={booking ?? undefined}
+        />
       )}
     </div>
   )

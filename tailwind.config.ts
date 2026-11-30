@@ -12,8 +12,8 @@ export default {
     },
     extend: {
       fontFamily: {
-        sans: ['"Public Sans"', ...defaultTheme.fontFamily.sans],
-        display: ['Saira', '"Public Sans"', ...defaultTheme.fontFamily.sans],
+        sans: ['"Archivo Variable"', ...defaultTheme.fontFamily.sans],
+        display: ['"Archivo Variable"', ...defaultTheme.fontFamily.sans],
       },
       colors: {
         border: 'hsl(var(--border))',
@@ -57,6 +57,9 @@ export default {
           DEFAULT: 'hsl(var(--mint))',
           strong: 'hsl(var(--mint-strong))',
         },
+        ochre: 'hsl(var(--ochre))',
+        oxide: 'hsl(var(--oxide))',
+        grout: 'hsl(var(--grout))',
         status: {
           free: 'hsl(var(--status-free))',
           occupied: 'hsl(var(--status-occupied))',
@@ -71,7 +74,7 @@ export default {
         },
       },
       borderRadius: {
-        xl: 'calc(var(--radius) + 4px)',
+        xl: 'calc(var(--radius) + 2px)',
         lg: 'var(--radius)',
         md: 'calc(var(--radius) - 2px)',
         sm: 'calc(var(--radius) - 4px)',
